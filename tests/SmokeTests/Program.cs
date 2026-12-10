@@ -11,6 +11,8 @@ internal static class Program
         TestValueMapping();
         TestSerialParser();
         TestConfigurationRoundTrip();
+        TestLegacyConfigurationCompatibility();
+        TestDeviceIdentityMatching();
         TestRemoteApiFileDiscovery();
         TestOsdAliases();
         Console.WriteLine("All smoke tests passed.");
@@ -58,6 +60,143 @@ internal static class Program
             roundTrip.SliderSets.Count != 1 ||
             roundTrip.SliderSets[0].DisplayName != "Microphone")
             throw new Exception("Config JSON round-trip failed.");
+    }
+
+
+    private static void TestLegacyConfigurationCompatibility()
+    {
+        const string legacyJson =
+            "{\"PortName\":\"COM3\",\"BaudRate\":115200,\"ShowOsd\":true,\"SliderSets\":[]}";
+
+        AppConfig config = JsonSerializer.Deserialize<AppConfig>(legacyJson);
+
+        if (config == null ||
+            config.PortName != "COM3" ||
+            config.ArduinoDeviceIdentity == null ||
+            config.ArduinoDeviceIdentity.HasIdentity)
+        {
+            throw new Exception("Legacy configuration compatibility failed.");
+        }
+    }
+
+    private static void TestDeviceIdentityMatching()
+    {
+        var savedIdentity = new ArduinoDeviceIdentity
+        {
+            DeviceInstanceId = @"USB\VID_2341&PID_0043\ARDUINO123",
+            ContainerId = "11111111-2222-3333-4444-555555555555",
+            HardwareIds = new() { @"USB\VID_2341&PID_0043" },
+            LocationInformation = "Port_#0001.Hub_#0002"
+        };
+
+        var newPort = new SerialPortDevice(
+            "COM7",
+            "USB Serial Device",
+            new ArduinoDeviceIdentity
+            {
+                DeviceInstanceId = @"USB\VID_2341&PID_0043\ARDUINO123",
+                ContainerId = "11111111-2222-3333-4444-555555555555",
+                HardwareIds = new() { @"USB\VID_2341&PID_0043" },
+                LocationInformation = "Port_#0001.Hub_#0002"
+            });
+
+        var unrelatedPort = new SerialPortDevice(
+            "COM3",
+            "USB Serial Device",
+            new ArduinoDeviceIdentity
+            {
+                DeviceInstanceId = @"USB\VID_2341&PID_0043\OTHERDEVICE",
+                ContainerId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                HardwareIds = new() { @"USB\VID_2341&PID_0043" },
+                LocationInformation = "Port_#0002.Hub_#0002"
+            });
+
+        SerialPortDevice match = SerialPortDeviceCatalog.FindMatchingDevice(
+            savedIdentity,
+            new[] { unrelatedPort, newPort });
+
+        AssertEqual("COM7", match?.PortName, "Device instance ID match");
+
+        var containerIdentity = new ArduinoDeviceIdentity
+        {
+            DeviceInstanceId = @"USB\VID_2341&PID_0043\OLD_INSTANCE",
+            ContainerId = savedIdentity.ContainerId
+        };
+
+        var containerCandidate = new SerialPortDevice(
+            "COM8",
+            "USB Serial Device",
+            new ArduinoDeviceIdentity
+            {
+                DeviceInstanceId = @"USB\VID_2341&PID_0043\NEW_INSTANCE",
+                ContainerId = savedIdentity.ContainerId
+            });
+
+        match = SerialPortDeviceCatalog.FindMatchingDevice(
+            containerIdentity,
+            new[] { containerCandidate });
+
+        AssertEqual("COM8", match?.PortName, "Container ID fallback");
+
+        var locationIdentity = new ArduinoDeviceIdentity
+        {
+            DeviceInstanceId = @"USB\VID_2341&PID_0043\OLD_INSTANCE",
+            HardwareIds = new() { @"USB\VID_2341&PID_0043" },
+            LocationInformation = "Port_#0001.Hub_#0002"
+        };
+
+        var locationCandidate = new SerialPortDevice(
+            "COM9",
+            "USB Serial Device",
+            new ArduinoDeviceIdentity
+            {
+                DeviceInstanceId = @"USB\VID_2341&PID_0043\NEW_INSTANCE",
+                HardwareIds = new() { @"USB\VID_2341&PID_0043" },
+                LocationInformation = "Port_#0001.Hub_#0002"
+            });
+
+        match = SerialPortDeviceCatalog.FindMatchingDevice(
+            locationIdentity,
+            new[] { locationCandidate });
+
+        AssertEqual("COM9", match?.PortName, "Hardware ID and location fallback");
+
+        var ambiguousCandidate = new SerialPortDevice(
+            "COM10",
+            "USB Serial Device",
+            new ArduinoDeviceIdentity
+            {
+                DeviceInstanceId = @"USB\VID_2341&PID_0043\ANOTHER_INSTANCE",
+                HardwareIds = new() { @"USB\VID_2341&PID_0043" },
+                LocationInformation = "Port_#0001.Hub_#0002"
+            });
+
+        match = SerialPortDeviceCatalog.FindMatchingDevice(
+            locationIdentity,
+            new[] { locationCandidate, ambiguousCandidate });
+
+        if (match != null)
+            throw new Exception("Ambiguous hardware/location match must be rejected.");
+
+        var hardwareOnlyIdentity = new ArduinoDeviceIdentity
+        {
+            DeviceInstanceId = @"USB\VID_2341&PID_0043\OLD_INSTANCE",
+            HardwareIds = new() { @"USB\VID_2341&PID_0043" }
+        };
+
+        match = SerialPortDeviceCatalog.FindMatchingDevice(
+            hardwareOnlyIdentity,
+            new[] { unrelatedPort });
+
+        if (match != null)
+            throw new Exception("Hardware ID alone must not select a device.");
+
+        AssertEqual(
+            "COM3",
+            SerialPortDeviceCatalog.FindByPortName(
+                "com3",
+                new[] { unrelatedPort })?.PortName,
+            "Legacy COM port resolution");
     }
 
     private static void TestRemoteApiFileDiscovery()
