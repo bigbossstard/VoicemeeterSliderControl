@@ -215,6 +215,7 @@ internal static class Program
 
         _connection = new ArduinoConnection();
         _connection.ValuesReceived += OnValuesReceived;
+        _connection.DeviceSelectionChanged += OnDeviceSelectionChanged;
         _connection.ConnectionStateChanged += connected =>
         {
             if (_trayIcon != null)
@@ -228,7 +229,10 @@ internal static class Program
             }
         };
 
-        _connection.Start(_config.PortName, _config.BaudRate);
+        _connection.Start(
+            _config.PortName,
+            _config.BaudRate,
+            _config.ArduinoDeviceIdentity);
 
         Application.ApplicationExit += (sender, args) => Cleanup();
         Application.Run();
@@ -268,12 +272,39 @@ internal static class Program
                     return;
 
                 _vmController.UpdateConfiguration(_config);
-                _connection.UpdatePort(
+                _connection.UpdateDeviceSelection(
                     _config.PortName,
-                    _config.BaudRate);
+                    _config.BaudRate,
+                    _config.ArduinoDeviceIdentity);
             });
 
         form.ShowDialog();
+    }
+
+    private static void OnDeviceSelectionChanged(
+        string portName,
+        ArduinoDeviceIdentity identity)
+    {
+        bool changed;
+
+        lock (ConfigLock)
+        {
+            ArduinoDeviceIdentity updatedIdentity =
+                identity?.Clone() ?? new ArduinoDeviceIdentity();
+
+            changed =
+                !string.Equals(
+                    _config.PortName,
+                    portName,
+                    StringComparison.OrdinalIgnoreCase) ||
+                !_config.ArduinoDeviceIdentity.IsEquivalentTo(updatedIdentity);
+
+            _config.PortName = portName ?? string.Empty;
+            _config.ArduinoDeviceIdentity = updatedIdentity;
+        }
+
+        if (changed)
+            SaveConfig();
     }
 
     private static void OnValuesReceived(List<float> values)
@@ -368,6 +399,8 @@ internal static class Program
             config.BaudRate = ArduinoConnection.DefaultBaudRate;
 
         config.PortName ??= string.Empty;
+        config.ArduinoDeviceIdentity ??= new ArduinoDeviceIdentity();
+        config.ArduinoDeviceIdentity.HardwareIds ??= new List<string>();
         config.SliderSets ??= new List<SliderMapping>();
 
         config.SliderSets = config.SliderSets
@@ -396,6 +429,8 @@ internal static class Program
             PortName = source.PortName,
             BaudRate = source.BaudRate,
             ShowOsd = source.ShowOsd,
+            ArduinoDeviceIdentity = source.ArduinoDeviceIdentity?.Clone()
+                ?? new ArduinoDeviceIdentity(),
             SliderSets = source.SliderSets?
                 .Select(mapping => new SliderMapping
                 {
