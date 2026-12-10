@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO.Ports;
 using System.Linq;
 using System.Windows.Forms;
 
@@ -16,7 +17,17 @@ public sealed class SettingsForm : Form
     private readonly List<VmInterop.ChannelInfo> _channels;
     private readonly Action<AppConfig> _onApply;
     private readonly VoicemeeterRemoteSession _vmSession;
+
+    private readonly SerialPortDeviceNotificationWindow _deviceMonitor;
+    private readonly System.Windows.Forms.Timer _deviceChangeTimer;
+    private readonly System.Windows.Forms.Timer _portPollingTimer;
+
     private AppConfig _current;
+    private ArduinoDeviceIdentity _pendingDeviceIdentity;
+    private string _pendingPortName = string.Empty;
+    private string _lastPortSignature = string.Empty;
+    private bool _refreshingPorts;
+    private bool _deviceMonitoringDisposed;
 
     private const int RowsTop = 100;
     private const int RowHeight = 30;
@@ -31,6 +42,10 @@ public sealed class SettingsForm : Form
         _onApply = onApply ??
             throw new ArgumentNullException(nameof(onApply));
         _current = current ?? new AppConfig();
+
+        _current.ArduinoDeviceIdentity ??= new ArduinoDeviceIdentity();
+        _pendingPortName = _current.PortName ?? string.Empty;
+        _pendingDeviceIdentity = _current.ArduinoDeviceIdentity.Clone();
 
         Text = "Настройки Voicemeeter Slider Control";
         Width = 480;
@@ -55,14 +70,7 @@ public sealed class SettingsForm : Form
             Width = 280,
             DropDownStyle = ComboBoxStyle.DropDownList
         };
-
-        _portCombo.Items.AddRange(GetPorts());
-
-        if (_portCombo.Items.Contains(_current.PortName))
-            _portCombo.SelectedItem = _current.PortName;
-
-        _portCombo.SelectedIndexChanged += (sender, args) =>
-            RebuildSliderRows();
+        _portCombo.SelectedIndexChanged += PortCombo_SelectedIndexChanged;
 
         Controls.Add(portLabel);
         Controls.Add(_portCombo);
@@ -100,19 +108,198 @@ public sealed class SettingsForm : Form
         _applyButton.Click += ApplyButton_Click;
         Controls.Add(_applyButton);
 
+        _deviceMonitor = new SerialPortDeviceNotificationWindow();
+        _deviceMonitor.DevicesChanged += ScheduleDeviceRefresh;
+        _deviceMonitor.RegisterForComPortNotifications();
+
+        _deviceChangeTimer = new System.Windows.Forms.Timer
+        {
+            Interval = 300
+        };
+        _deviceChangeTimer.Tick += (sender, args) =>
+        {
+            _deviceChangeTimer.Stop();
+            RefreshPortList();
+        };
+
+        _portPollingTimer = new System.Windows.Forms.Timer
+        {
+            Interval = 2000
+        };
+        _portPollingTimer.Tick += (sender, args) => CheckPortList();
+        _portPollingTimer.Start();
+
+        RefreshPortList();
+
+        FormClosed += (sender, args) => DisposeDeviceMonitoring();
+
         RebuildSliderRows();
     }
 
-    private static string[] GetPorts()
+    private void PortCombo_SelectedIndexChanged(
+        object sender,
+        EventArgs args)
+    {
+        if (_refreshingPorts ||
+            _portCombo.SelectedItem is not SerialPortDevice selected)
+        {
+            return;
+        }
+
+        _pendingPortName = selected.PortName;
+
+        if (selected.IsAvailable)
+            _pendingDeviceIdentity = selected.ToIdentity();
+    }
+
+    private void CheckPortList()
+    {
+        string signature = GetPortSignature();
+
+        if (!string.Equals(
+                signature,
+                _lastPortSignature,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            ScheduleDeviceRefresh();
+        }
+    }
+
+    private static string GetPortSignature()
     {
         try
         {
-            return System.IO.Ports.SerialPort.GetPortNames();
+            return string.Join(
+                "|",
+                SerialPort.GetPortNames()
+                    .OrderBy(name => name, StringComparer.OrdinalIgnoreCase));
         }
         catch (Exception ex)
         {
-            AppLog.Error("Не удалось получить список COM-портов.", ex);
-            return Array.Empty<string>();
+            AppLog.Warning($"Не удалось проверить список COM-портов: {ex.Message}");
+            return string.Empty;
+        }
+    }
+
+    private void ScheduleDeviceRefresh()
+    {
+        if (IsDisposed || _deviceMonitoringDisposed)
+            return;
+
+        if (InvokeRequired)
+        {
+            try
+            {
+                BeginInvoke(new Action(ScheduleDeviceRefresh));
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            return;
+        }
+
+        _deviceChangeTimer.Stop();
+        _deviceChangeTimer.Start();
+    }
+
+    private void RefreshPortList()
+    {
+        if (IsDisposed || _deviceMonitoringDisposed)
+            return;
+
+        CapturePendingSelection();
+
+        IReadOnlyList<SerialPortDevice> devices =
+            SerialPortDeviceCatalog.GetAvailableDevices();
+
+        _lastPortSignature = GetPortSignature();
+
+        SerialPortDevice matchedDevice = _pendingDeviceIdentity.HasIdentity
+            ? SerialPortDeviceCatalog.FindMatchingDevice(
+                _pendingDeviceIdentity,
+                devices)
+            : SerialPortDeviceCatalog.FindByPortName(
+                _pendingPortName,
+                devices);
+
+        _refreshingPorts = true;
+        _portCombo.BeginUpdate();
+
+        try
+        {
+            _portCombo.Items.Clear();
+
+            foreach (SerialPortDevice device in devices)
+                _portCombo.Items.Add(device);
+
+            if (matchedDevice != null)
+            {
+                _portCombo.SelectedItem = matchedDevice;
+                _pendingPortName = matchedDevice.PortName;
+                _pendingDeviceIdentity = matchedDevice.ToIdentity();
+            }
+            else if (!string.IsNullOrWhiteSpace(_pendingPortName) ||
+                     _pendingDeviceIdentity.HasIdentity)
+            {
+                var unavailable = SerialPortDevice.CreateUnavailable(
+                    _pendingPortName,
+                    _pendingDeviceIdentity);
+
+                _portCombo.Items.Add(unavailable);
+                _portCombo.SelectedItem = unavailable;
+            }
+        }
+        finally
+        {
+            _portCombo.EndUpdate();
+            _refreshingPorts = false;
+        }
+    }
+
+    private void CapturePendingSelection()
+    {
+        if (_portCombo.SelectedItem is not SerialPortDevice selected)
+            return;
+
+        _pendingPortName = selected.PortName;
+
+        if (selected.IsAvailable)
+            _pendingDeviceIdentity = selected.ToIdentity();
+    }
+
+    private void DisposeDeviceMonitoring()
+    {
+        if (_deviceMonitoringDisposed)
+            return;
+
+        _deviceMonitoringDisposed = true;
+
+        try
+        {
+            _deviceChangeTimer.Stop();
+            _deviceChangeTimer.Dispose();
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            _portPollingTimer.Stop();
+            _portPollingTimer.Dispose();
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            _deviceMonitor.DevicesChanged -= ScheduleDeviceRefresh;
+            _deviceMonitor.Dispose();
+        }
+        catch
+        {
         }
     }
 
@@ -210,10 +397,13 @@ public sealed class SettingsForm : Form
         object sender,
         EventArgs args)
     {
-        if (_portCombo.SelectedItem == null)
+        CapturePendingSelection();
+
+        if (string.IsNullOrWhiteSpace(_pendingPortName) &&
+            !_pendingDeviceIdentity.HasIdentity)
         {
             MessageBox.Show(
-                "Выбери COM-порт.",
+                "Подключи Arduino и выбери её COM-порт.",
                 "Настройки",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
@@ -231,9 +421,10 @@ public sealed class SettingsForm : Form
 
         var config = new AppConfig
         {
-            PortName = _portCombo.SelectedItem.ToString(),
+            PortName = _pendingPortName,
             BaudRate = ArduinoConnection.DefaultBaudRate,
             ShowOsd = _current.ShowOsd,
+            ArduinoDeviceIdentity = _pendingDeviceIdentity.Clone(),
             SliderSets = new List<SliderMapping>()
         };
 
