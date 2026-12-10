@@ -2,8 +2,8 @@ name: Release
 
 on:
   push:
-    tags:
-      - "*v"
+    branches:
+      - "release/**"
   workflow_dispatch:
 
 permissions:
@@ -22,41 +22,42 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
-      - name: Validate release tag and application version
+      - name: Validate release branch and version
         id: version
         shell: pwsh
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          [xml]$project = Get-Content src/VoicemeeterSliderControl/VoicemeeterSliderControl.csproj
+          $version = $project.Project.PropertyGroup.Version.Trim()
 
-          if ($tag -notmatch '^(?<version>\d+\.\d+\.\d+)v$') {
-            throw "Release workflow must run for a version tag like 0.0.10v. Current ref: '$tag'"
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Invalid application version: '$version'."
           }
 
-          $version = $Matches.version
-
-          [xml]$project = Get-Content VoicemeeterSliderControl.csproj
-          $projectVersion = ($project.Project.PropertyGroup.Version | Select-Object -First 1).ToString().Trim()
-
-          if ($projectVersion -ne $version) {
-            throw "Version mismatch: git tag is '$version', but VoicemeeterSliderControl.csproj contains '$projectVersion'."
+          $expectedBranch = "release/$version"
+          if ($env:GITHUB_REF_NAME -ne $expectedBranch) {
+            throw "Release branch must be '$expectedBranch'; current ref is '$env:GITHUB_REF_NAME'."
           }
 
           "version=$version" >> $env:GITHUB_OUTPUT
-          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "tag=$($version)v" >> $env:GITHUB_OUTPUT
 
       - name: Restore
-        run: |
-          dotnet restore VoicemeeterSliderControl.csproj
-          dotnet restore tools/SmokeTests/SmokeTests.csproj
+        run: dotnet restore VoicemeeterSliderControl.sln
 
-      - name: Build Release
-        run: dotnet build VoicemeeterSliderControl.csproj -c Release --no-restore
+      - name: Build
+        run: dotnet build VoicemeeterSliderControl.sln -c Release --no-restore
 
       - name: Run smoke tests
-        run: dotnet run --project tools/SmokeTests/SmokeTests.csproj -c Release --no-restore
+        run: dotnet run --project tests/SmokeTests/SmokeTests.csproj -c Release --no-build
 
       - name: Publish Windows x64
-        run: dotnet publish VoicemeeterSliderControl.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishTrimmed=false -p:DebugType=None -p:DebugSymbols=false -o publish
+        run: >
+          dotnet publish src/VoicemeeterSliderControl/VoicemeeterSliderControl.csproj
+          -c Release -r win-x64 --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:PublishTrimmed=false
+          -o publish
 
       - name: Create archive and checksum
         shell: pwsh
@@ -67,10 +68,10 @@ jobs:
           Compress-Archive -Path publish/VoicemeeterSliderControl.exe -DestinationPath $zipName -Force
 
           $hashExe = (Get-FileHash publish/VoicemeeterSliderControl.exe -Algorithm SHA256).Hash
-          "$hashExe  VoicemeeterSliderControl.exe" | Set-Content SHA256SUMS.txt
+          "$hashExe  VoicemeeterSliderControl.exe" | Set-Content SHA256SUMS.txt -Encoding ascii
 
           $hashZip = (Get-FileHash $zipName -Algorithm SHA256).Hash
-          "$hashZip  $zipName" | Add-Content SHA256SUMS.txt
+          "$hashZip  $zipName" | Add-Content SHA256SUMS.txt -Encoding ascii
 
       - name: Create or update GitHub Release
         shell: pwsh
@@ -78,43 +79,39 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          TARGET_SHA: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
         run: |
-          $releaseTag = $env:RELEASE_TAG
           $releaseTitle = "Voicemeeter Slider Control $env:VERSION"
           $zipName = "VoicemeeterSliderControl-$env:VERSION-win-x64.zip"
 
-          # A failed gh release create can leave an untagged release behind.
-          # Remove only such an orphan when it has the exact title for this version.
-          $orphanReleases = gh release list --repo ${{ github.repository }} --limit 100 --json tagName,name |
-            ConvertFrom-Json |
-            Where-Object {
-              $_.name -eq $releaseTitle -and
-              $_.tagName -like "untagged-*"
-            }
-
-          foreach ($orphan in $orphanReleases) {
-            gh release delete $orphan.tagName --repo ${{ github.repository }} --yes
-            if ($LASTEXITCODE -ne 0) {
-              throw "Не удалось удалить осиротевший untagged release $($orphan.tagName)."
-            }
+          # Keep the release tag pinned to the exact commit used for this build.
+          git tag --force $env:RELEASE_TAG $env:TARGET_SHA
+          if ($LASTEXITCODE -ne 0) {
+            throw "Не удалось создать локальный тег релиза."
           }
 
-          gh release view $releaseTag --repo ${{ github.repository }} *> $null
+          git push --force origin "refs/tags/$env:RELEASE_TAG"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Не удалось обновить тег релиза в GitHub."
+          }
+
+          gh release view $env:RELEASE_TAG --repo $env:REPOSITORY *> $null
 
           if ($LASTEXITCODE -eq 0) {
-            gh release edit $releaseTag --repo ${{ github.repository }} --title $releaseTitle
+            gh release edit $env:RELEASE_TAG --repo $env:REPOSITORY --title $releaseTitle
             if ($LASTEXITCODE -ne 0) {
               throw "Не удалось обновить существующий GitHub Release."
             }
           }
           else {
-            gh release create $releaseTag --repo ${{ github.repository }} --verify-tag --title $releaseTitle --generate-notes
+            gh release create $env:RELEASE_TAG --repo $env:REPOSITORY --target $env:TARGET_SHA --title $releaseTitle --generate-notes
             if ($LASTEXITCODE -ne 0) {
               throw "Не удалось создать GitHub Release."
             }
           }
 
-          gh release upload $releaseTag publish/VoicemeeterSliderControl.exe $zipName SHA256SUMS.txt --repo ${{ github.repository }} --clobber
+          gh release upload $env:RELEASE_TAG publish/VoicemeeterSliderControl.exe $zipName SHA256SUMS.txt --repo $env:REPOSITORY --clobber
           if ($LASTEXITCODE -ne 0) {
-            throw "Не удалось загрузить assets GitHub Release."
+            throw "Не удалось загрузить файлы GitHub Release."
           }

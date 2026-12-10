@@ -1,47 +1,84 @@
 # Voicemeeter Slider Control
 
-Управление параметрами Voicemeeter с физических потенциометров Arduino.
+Windows-приложение для управления параметрами Voicemeeter с физических потенциометров Arduino.
 
-## Архитектура
+## Возможности
 
-Arduino отправляет значения потенциометров по USB/COM на 115200 бод. Приложение принимает последнюю полную строку, преобразует ADC 0–1023 в 0–100 %, затем в диапазон Voicemeeter -60…+12 dB и передаёт изменения в Voicemeeter Remote API.
+- Получение значений потенциометров через USB/COM.
+- Преобразование ADC 0–1023 в диапазон Gain от −60 до +12 dB.
+- Назначение слайдеров на входные каналы и шины VoiceMeeter.
+- OSD с названием управляемого канала и текущим Gain.
+- Автоматическое восстановление COM-подключения после отключения устройства.
+- Автозапуск Windows и сохранение конфигурации пользователя.
 
-## OSD
+## Структура репозитория
 
-Версия текущей разработки: 0.0.9. Виртуальные входы в OSD: Strip 5 → Voicemeeter Input, Strip 6 → Voicemeeter AUX 1, Strip 7 → Voicemeeter VAIO3.
+~~~text
+src/VoicemeeterSliderControl/    Исходный код Windows-приложения
+tests/SmokeTests/                 Автоматические smoke-тесты
+firmware/arduino/slider_controller/
+                                  Прошивка Arduino
+.github/workflows/                CI и публикация релизов
+~~~
 
-При изменении назначенного слайдера приложение показывает небольшую подсказку с названием Strip или Bus из Voicemeeter и текущим Gain в dB.
+## Требования
 
-OSD:
+- Windows 10/11 x64.
+- Установленный VoiceMeeter Potato.
+- Arduino с прошивкой из firmware/arduino/slider_controller/.
+- Для сборки: .NET 10 SDK.
 
-- не получает фокус;
-- не перехватывает мышь;
-- не появляется в Alt+Tab;
-- автоматически скрывается через короткое время после последнего заметного изменения;
-- подгоняет ширину под текст, показывает значение Gain с плавной анимацией и показывается на мониторе активного окна;
-- отключается из меню в трее.
+## Подключение к VoiceMeeter
 
-Обычный оконный и borderless fullscreen режимы поддерживаются. Эксклюзивный fullscreen не позволяет обычному внешнему Win32-окну гарантированно рисоваться поверх приложения; этот проект не использует инъекцию или графические хуки.
+Приложение использует установленную вместе с VoiceMeeter библиотеку Remote API. Путь к DLL определяется автоматически:
 
-## Надёжность
+1. Каталог запущенного процесса VoiceMeeter.
+2. Записи App Paths в обеих разрядностях реестра Windows.
+3. Записи установленных приложений в HKLM и HKCU, Registry32 и Registry64.
+4. Стандартные каталоги установки VB-Audio.
+5. Каталоги из PATH и каталог самого приложения.
 
-- hot-plug COM через WM_DEVICECHANGE;
-- watchdog и автоматическое повторное открытие COM-порта;
-- безопасная обработка частичных serial-пакетов;
-- обработчик данных больше не использует изменяющийся глобальный SerialPort для чтения;
-- поток записи в Voicemeeter сериализован;
-- несколько изменений объединяются в один SetParameters;
-- одинаковые значения не отправляются повторно;
-- после временного отключения Voicemeeter запросы автоматически повторяются без нового Login;
-- конфигурация сохраняется через временный файл;
-- старые конфигурации нормализуются при загрузке.
+Remote API загружается по найденному абсолютному пути. Приложение выполняет Login один раз, запускает Potato через API, только если движок ещё не запущен, проверяет фактический тип VoiceMeeter и вызывает Logout при завершении.
+
+Сторонняя обёртка, требующая единственный фиксированный GUID в Uninstall-реестре, не используется.
+
+## Конфигурация и журнал
+
+Пользовательская конфигурация хранится отдельно от каталога приложения:
+
+- %APPDATA%\VoicemeeterSliderControl\config.json
+
+Журнал приложения:
+
+- %LOCALAPPDATA%\VoicemeeterSliderControl\Logs\application.log
+
+Файлы журнала автоматически ротируются при достижении 1 MB; сохраняются три предыдущих файла.
 
 ## Сборка
 
-Требуется .NET 10 SDK.
+Из корня репозитория:
 
-Для portable single-file Windows x64:
+~~~powershell
+dotnet restore VoicemeeterSliderControl.sln
+dotnet build VoicemeeterSliderControl.sln -c Release
+dotnet run --project tests/SmokeTests/SmokeTests.csproj -c Release
+dotnet publish src/VoicemeeterSliderControl/VoicemeeterSliderControl.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishTrimmed=false -o publish
+~~~
 
-dotnet publish VoicemeeterSliderControl.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishTrimmed=false -p:DebugType=None -p:DebugSymbols=false -o publish
+## Публикация релиза
 
-Voicemeeter устанавливается отдельно. DLL Remote API берётся из установленного Voicemeeter.
+1. Обновить версию в src/VoicemeeterSliderControl/VoicemeeterSliderControl.csproj.
+2. Создать ветку release/X.Y.Z, где версия совпадает с проектом.
+3. Отправить ветку в GitHub.
+
+GitHub Actions соберёт приложение, выполнит smoke-тесты, создаст portable Windows x64 ZIP, SHA-256 контрольные суммы и GitHub Release с тегом X.Y.Zv.
+
+Сборка основной ветки и pull request в main также проходят автоматические smoke-тесты.
+
+## Прошивка Arduino
+
+Прошивка отправляет полные строки значений потенциометров через Serial на скорости 115200 бод. Формат строки:
+
+~~~text
+ADC0|ADC1|ADC2|...\n
+~~~
