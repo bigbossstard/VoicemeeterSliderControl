@@ -14,11 +14,11 @@ Windows-приложение для управления параметрами 
 ## Структура репозитория
 
 ~~~text
-src/VoicemeeterSliderControl/   Исходный код Windows-приложения
-tests/SmokeTests/                Автоматические smoke-тесты
+src/VoicemeeterSliderControl/    Исходный код Windows-приложения
+tests/SmokeTests/                 Автоматические smoke-тесты
 firmware/arduino/slider_controller/
-                                Прошивка Arduino
-.github/workflows/               CI и публикация релизов
+                                  Прошивка Arduino
+.github/workflows/                CI и публикация релизов
 ~~~
 
 ## Требования
@@ -30,7 +30,7 @@ firmware/arduino/slider_controller/
 
 ## Подключение к VoiceMeeter
 
-Приложение использует установленную вместе с VoiceMeeter библиотеку Remote API. Путь к DLL определяется автоматически, без привязки к конкретному диску или пользовательскому каталогу:
+Приложение использует установленную вместе с VoiceMeeter библиотеку Remote API. Путь к DLL определяется автоматически:
 
 1. Каталог запущенного процесса VoiceMeeter.
 2. Записи App Paths в обеих разрядностях реестра Windows.
@@ -46,11 +46,11 @@ Remote API загружается по найденному абсолютном
 
 Пользовательская конфигурация хранится отдельно от каталога приложения:
 
-- %APPDATA%\\VoicemeeterSliderControl\\config.json
+- %APPDATA%\VoicemeeterSliderControl\config.json
 
 Журнал приложения:
 
-- %LOCALAPPDATA%\\VoicemeeterSliderControl\\Logs\\application.log
+- %LOCALAPPDATA%\VoicemeeterSliderControl\Logs\application.log
 
 Файлы журнала автоматически ротируются при достижении 1 MB; сохраняются три предыдущих файла.
 
