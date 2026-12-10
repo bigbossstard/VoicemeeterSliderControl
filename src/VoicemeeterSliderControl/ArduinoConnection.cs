@@ -59,7 +59,10 @@ public sealed class ArduinoConnection : IDisposable
                 return;
 
             _stopped = false;
-            _uiContext = SynchronizationContext.Current;
+            SynchronizationContext context = SynchronizationContext.Current;
+            _uiContext = context is WindowsFormsSynchronizationContext
+                ? context
+                : new WindowsFormsSynchronizationContext();
             _portName = portName ?? string.Empty;
             _baudRate = baudRate > 0 ? baudRate : DefaultBaudRate;
             _deviceIdentity = deviceIdentity?.Clone() ?? new ArduinoDeviceIdentity();
