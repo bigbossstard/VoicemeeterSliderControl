@@ -85,6 +85,17 @@ jobs:
           $releaseTitle = "Voicemeeter Slider Control $env:VERSION"
           $zipName = "VoicemeeterSliderControl-$env:VERSION-win-x64.zip"
 
+          # Keep the release tag pinned to the exact commit used for this build.
+          git tag --force $env:RELEASE_TAG $env:TARGET_SHA
+          if ($LASTEXITCODE -ne 0) {
+            throw "Не удалось создать локальный тег релиза."
+          }
+
+          git push --force origin "refs/tags/$env:RELEASE_TAG"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Не удалось обновить тег релиза в GitHub."
+          }
+
           gh release view $env:RELEASE_TAG --repo $env:REPOSITORY *> $null
 
           if ($LASTEXITCODE -eq 0) {
