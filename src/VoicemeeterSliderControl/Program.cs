@@ -94,8 +94,16 @@ internal static class Program
         lock (ConfigLock)
             NormalizeConfig(_config);
 
+        bool legacyPortMissing =
+            !_config.ArduinoDeviceIdentity.HasIdentity &&
+            !string.IsNullOrWhiteSpace(_config.PortName) &&
+            SerialPortDeviceCatalog.FindByPortName(
+                _config.PortName,
+                SerialPortDeviceCatalog.GetAvailableDevices()) == null;
+
         if (_config.SliderSets.Count == 0 ||
-            string.IsNullOrWhiteSpace(_config.PortName))
+            string.IsNullOrWhiteSpace(_config.PortName) ||
+            legacyPortMissing)
         {
             using var form = new SettingsForm(
                 _config,
