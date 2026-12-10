@@ -345,7 +345,40 @@ public sealed class ArduinoConnection : IDisposable
         }
 
         if (changed)
-            DeviceSelectionChanged?.Invoke(selectedPort, updatedIdentity);
+            RaiseDeviceSelectionChanged(selectedPort, updatedIdentity);
+    }
+
+    private void RaiseDeviceSelectionChanged(
+        string portName,
+        ArduinoDeviceIdentity identity)
+    {
+        void Notify()
+        {
+            try
+            {
+                DeviceSelectionChanged?.Invoke(portName, identity);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Ошибка обработчика изменения COM-порта Arduino.", ex);
+            }
+        }
+
+        if (_uiContext != null)
+        {
+            try
+            {
+                _uiContext.Post(_ => Notify(), null);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warning($"Не удалось передать новое назначение Arduino в UI: {ex.Message}");
+            }
+        }
+        else
+        {
+            Notify();
+        }
     }
 
     private bool IsConnectedLocked() =>
