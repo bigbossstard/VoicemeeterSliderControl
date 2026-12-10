@@ -1,14 +1,15 @@
-﻿bin/
-obj/
+**/bin/
+**/obj/
+.vs/
+.idea/
+publish/
+artifacts/
 *.user
+*.suo
+*.pdb
 *.exe
 *.zip
-*.png
 *.dll
-*.pdb
-dotnet-sdk-*.exe
-runtimes/
-Config.json
-Voice Meeter Slider Control/
 *.deps.json
 *.runtimeconfig.json
+*.tmp
